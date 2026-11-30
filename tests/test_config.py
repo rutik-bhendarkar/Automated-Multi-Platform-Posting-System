@@ -52,6 +52,10 @@ def test_default_timeouts_when_env_unset(monkeypatch):
     assert settings.platform_timeout_seconds == 30.0
 
 
+def test_linkedin_api_version_defaults_to_current_verified_release():
+    assert Settings().linkedin_api_version == "202611"
+
+
 def test_valid_timeout_values_are_loaded_and_trimmed(monkeypatch):
     settings = _settings(
         monkeypatch,

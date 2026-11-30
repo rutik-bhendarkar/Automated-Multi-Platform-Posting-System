@@ -68,7 +68,13 @@ class ExplodingPlatform(FakePlatform):
 def _bluesky(request: httpx.Request) -> httpx.Response:
     if request.url.path.endswith("createSession"):
         return httpx.Response(
-            200, json={"accessJwt": "jwt-123", "did": "did:plc:abc", "handle": "me.bsky.social"}
+            200,
+            json={
+                "accessJwt": "jwt-123",
+                "refreshJwt": "refresh-123",
+                "did": "did:plc:abc",
+                "handle": "me.bsky.social",
+            },
         )
     return httpx.Response(200, json={"uri": "at://did:plc:abc/app.bsky.feed.post/3kxyz", "cid": "c"})
 
@@ -76,11 +82,23 @@ def _bluesky(request: httpx.Request) -> httpx.Response:
 HAPPY_HANDLERS: Dict[str, Callable[[httpx.Request], httpx.Response]] = {
     "dev.to": lambda r: httpx.Response(201, json={"url": "https://dev.to/me/post-1", "published": True}),
     "mastodon.example": lambda r: httpx.Response(
-        200, json={"url": "https://mastodon.example/@me/1", "visibility": "public"}
+        200,
+        json={
+            "id": "123",
+            "url": "https://mastodon.example/@me/1",
+            "visibility": "public",
+        },
     ),
     "bsky.social": _bluesky,
     "api.telegram.org": lambda r: httpx.Response(
-        200, json={"ok": True, "result": {"message_id": 42, "chat": {"username": "mychannel"}}}
+        200,
+        json={
+            "ok": True,
+            "result": {
+                "message_id": 42,
+                "chat": {"id": -100, "type": "channel", "username": "mychannel"},
+            },
+        },
     ),
     "api.linkedin.com": lambda r: httpx.Response(201, headers={"x-restli-id": "urn:li:share:123"}),
 }

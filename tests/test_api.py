@@ -7,6 +7,8 @@ import sys
 import pytest
 from fastapi.testclient import TestClient
 
+from app import main as main_module
+from app.config import Settings
 from app.main import app
 from app.platforms.base import PlatformAuthError, PlatformError
 from app.schemas import PostingResponse
@@ -17,11 +19,11 @@ from app.services.posting_service import (
     PostingService,
     get_posting_service,
 )
-from tests.fakes import FakePlatform
+from tests.fakes import ALL_CREDENTIALS, FakePlatform
 
 client = TestClient(app)
 VALID = {"message": "Check out our latest business platform. https://example.com"}
-RESULT_FIELDS = {"platform", "status", "posted_url", "public_access", "date", "time", "error"}
+RESULT_FIELDS = {"platform", "status", "posted_url", "public_access", "date", "time", "error", "uncertain"}
 
 
 def use_platforms(*platforms):
@@ -73,7 +75,8 @@ def test_response_schema_is_identical_for_success_and_failure():
     assert len(ok["date"]) == 10 and len(ok["time"]) == 8  # YYYY-MM-DD and HH:MM:SS
     assert bad == {
         "platform": "Bad", "status": "failed", "posted_url": None,
-        "public_access": False, "date": None, "time": None, "error": "Authentication failed",
+        "public_access": False, "date": None, "time": None,
+        "error": "Authentication failed", "uncertain": False,
     }
 
 
@@ -153,6 +156,68 @@ def test_invalid_json_body_returns_422_with_clean_field():
 
 def test_get_on_posting_is_405():
     assert client.get("/posting").status_code == 405
+
+
+def test_platform_status_uses_loaded_settings_without_exposing_credentials(monkeypatch):
+    configured = Settings(**ALL_CREDENTIALS)
+    monkeypatch.setattr(main_module, "settings", configured)
+
+    response = client.get("/platforms")
+
+    assert response.status_code == 200
+    platforms = response.json()["platforms"]
+    assert [platform["name"] for platform in platforms] == [
+        "DEV Community", "Mastodon", "Bluesky", "Telegram", "LinkedIn"
+    ]
+    assert all(platform["configured"] for platform in platforms)
+    assert all(platform["status"] == "ready" for platform in platforms)
+    assert not any(secret in response.text for secret in ALL_CREDENTIALS.values())
+
+    monkeypatch.setattr(main_module, "settings", Settings(devto_api_key="test-only-secret"))
+    response = client.get("/platforms")
+    partial_platforms = response.json()["platforms"]
+    assert partial_platforms[0]["configured"] is True
+    assert partial_platforms[0]["status"] == "ready"
+    assert all(not platform["configured"] for platform in partial_platforms[1:])
+    assert all(
+        platform["status"] == "missing_credentials"
+        for platform in partial_platforms[1:]
+    )
+    assert "test-only-secret" not in response.text
+
+
+def test_preview_reports_missing_credentials_from_loaded_settings(monkeypatch):
+    configured = Settings(devto_api_key="test-only-secret")
+    monkeypatch.setattr(main_module, "settings", configured)
+
+    response = client.post("/posting/preview", json=VALID)
+
+    assert response.status_code == 200
+    previews = response.json()["preview"]
+    assert previews[0] == {
+        "platform": "DEV Community",
+        "configured": True,
+        "compatible": True,
+        "warnings": [],
+    }
+    assert all(not preview["configured"] for preview in previews[1:])
+    assert all(
+        preview["warnings"] == ["Missing required credentials."]
+        for preview in previews[1:]
+    )
+    assert "test-only-secret" not in response.text
+
+
+def test_root_pytest_discovery_excludes_nested_application():
+    result = subprocess.run(
+        [sys.executable, "-m", "pytest", "--collect-only", "-q"],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+
+    assert "ai-prospect-discovery" not in result.stdout
+    assert "tests/test_api.py" in result.stdout
 
 
 # ---------- Unexpected internal errors ----------

@@ -102,7 +102,10 @@ class BasePlatform(ABC):
         """Publish ``message`` and always return a ``PlatformResult`` (never raises)."""
         missing = self.missing_credentials()
         if missing:
-            return self._failure(f"{ERROR_MISSING_CREDENTIALS} Missing: {', '.join(missing)}.")
+            return self._failure(
+                f"{ERROR_MISSING_CREDENTIALS} Missing: {', '.join(missing)}.",
+                uncertain=False,
+            )
 
         try:
             outcome = await asyncio.wait_for(
@@ -110,15 +113,20 @@ class BasePlatform(ABC):
                 timeout=self._settings.platform_timeout_seconds,
             )
         except PlatformError as exc:
-            return self._failure(str(exc))
+            # 401/403/429/409/422 and other API errors are definite rejections:
+            # the platform did not accept the post.
+            return self._failure(str(exc), uncertain=False)
         except (httpx.TimeoutException, asyncio.TimeoutError):
-            return self._failure("Request timed out.")
+            # A timeout does not prove the request was rejected: it may have been
+            # transmitted but the confirmation never came back.
+            return self._failure("Request timed out.", uncertain=True)
         except httpx.RequestError as exc:
             # Only the exception class name: its message could contain a URL.
-            return self._failure(f"Network error ({type(exc).__name__}).")
+            # A network failure after transmission is uncertain.
+            return self._failure(f"Network error ({type(exc).__name__}).", uncertain=True)
         except Exception as exc:  # noqa: BLE001 - one platform must never crash the API
-            return self._failure(f"Unexpected error ({type(exc).__name__}).")
-        return self._success(outcome)
+            return self._failure(f"Unexpected error ({type(exc).__name__}).", uncertain=True)
+        return self._success(outcome, uncertain=False)
 
     # ----- Helpers for subclasses -----
 
@@ -145,8 +153,34 @@ class BasePlatform(ABC):
         if status == 403:
             raise PlatformAuthError(f"Access forbidden (HTTP 403){suffix}")
         if status == 429:
-            raise PlatformError(f"Rate limit exceeded (HTTP 429){suffix}")
+            retry_after = response.headers.get("Retry-After", "")
+            retry_note = ""
+            if retry_after.isdecimal():
+                retry_note = f" Retry after {int(retry_after)} seconds."
+            raise PlatformError(f"Rate limit exceeded (HTTP 429).{retry_note}")
+        if status == 409:
+            raise PlatformError(f"Conflict (HTTP 409){suffix}")
+        if status == 422:
+            raise PlatformError(f"Validation failed (HTTP 422){suffix}")
         raise PlatformError(f"API error (HTTP {status}){suffix}")
+
+    @staticmethod
+    def _require_http_url(value: object, description: str) -> str:
+        """Validate an absolute HTTP(S) URL returned by a platform."""
+        if not isinstance(value, str) or not value:
+            raise PlatformError(f"Unexpected response: {description} URL is missing.")
+        try:
+            url = httpx.URL(value)
+        except (TypeError, ValueError, httpx.InvalidURL):
+            raise PlatformError(f"Unexpected response: {description} URL is invalid.") from None
+        if (
+            url.scheme not in {"http", "https"}
+            or not url.host
+            or url.username
+            or url.password
+        ):
+            raise PlatformError(f"Unexpected response: {description} URL is invalid.")
+        return str(url)
 
     @staticmethod
     def _json(response: httpx.Response) -> dict:
@@ -175,7 +209,7 @@ class BasePlatform(ABC):
 
     # ----- Result builders -----
 
-    def _success(self, outcome: PostOutcome) -> PlatformResult:
+    def _success(self, outcome: PostOutcome, *, uncertain: bool = False) -> PlatformResult:
         logger.info("[%s] posted successfully", self.name)
         now = dt.datetime.now(dt.timezone.utc)
         return PlatformResult(
@@ -186,9 +220,10 @@ class BasePlatform(ABC):
             date=now.date(),
             time=now.time().replace(microsecond=0),
             error=None,
+            uncertain=uncertain,
         )
 
-    def _failure(self, error: str) -> PlatformResult:
+    def _failure(self, error: str, *, uncertain: bool = False) -> PlatformResult:
         safe_error = self._redact(error)[:MAX_ERROR_LENGTH]
         logger.warning("[%s] posting failed: %s", self.name, safe_error)
         return PlatformResult(
@@ -199,11 +234,12 @@ class BasePlatform(ABC):
             date=None,
             time=None,
             error=safe_error,
+            uncertain=uncertain,
         )
 
     def _redact(self, text: str) -> str:
         """Replace any configured credential value found in ``text``."""
         for value in self.credentials.values():
-            if value and len(value) >= 4:
+            if value:
                 text = text.replace(value, "***")
         return text

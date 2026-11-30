@@ -26,7 +26,7 @@ Platform selection is handled internally. API clients only send the message.
 - Credentials come from environment variables only
 - Structured, consistent results for every platform
 - Secrets are redacted from errors and never logged
-- Automated tests (190) that never call a real API
+- Automated tests that never call a real API
 
 ## Technology Stack
 
@@ -203,18 +203,54 @@ unexpected internal error.
 
 ## Supported Platforms
 
-All five integrations use official, documented APIs. None of them posts until
-you provide valid credentials, and some need a developer app or special
-permissions. They have been tested with mocked HTTP responses only; they have
-not been run against the live services in this repository.
+All five integrations call the providers' documented APIs. Automated tests use
+mocked HTTP responses only; no live platform posting has been performed by this
+project's tests.
 
 | Platform | Purpose | Authentication | Environment variables | Official documentation |
 |---|---|---|---|---|
-| DEV Community | Publishes a short public article | `api-key` header | `DEVTO_API_KEY` | https://developers.forem.com/api/v1 |
-| Mastodon | Publishes a public status | OAuth 2.0 bearer token with scope `write:statuses` | `MASTODON_INSTANCE_URL`, `MASTODON_ACCESS_TOKEN` | https://docs.joinmastodon.org/methods/statuses/ |
-| Bluesky | Publishes a public post | Handle and app password, exchanged for a session token | `BLUESKY_HANDLE`, `BLUESKY_APP_PASSWORD`, `BLUESKY_SERVICE_URL` (optional) | https://docs.bsky.app/docs/get-started |
-| Telegram | Sends a message to a channel | Bot token | `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID` | https://core.telegram.org/bots/api#sendmessage |
-| LinkedIn | Publishes a public member post | OAuth 2.0 member token with permission `w_member_social` | `LINKEDIN_ACCESS_TOKEN`, `LINKEDIN_AUTHOR_URN`, `LINKEDIN_API_VERSION` (optional) | https://learn.microsoft.com/en-us/linkedin/marketing/community-management/shares/posts-api |
+| Platform | API workflow | Credentials and permissions | Official documentation |
+|---|---|---|---|
+| DEV Community | `POST https://dev.to/api/articles`; the CTA message is the Markdown article body and its title is derived from the text/domain. | `DEVTO_API_KEY`, sent in `api-key`. | [Forem API v1](https://developers.forem.com/api/v1) |
+| Mastodon | `POST {MASTODON_INSTANCE_URL}/api/v1/statuses` as URL-encoded form data. | `MASTODON_INSTANCE_URL`, `MASTODON_ACCESS_TOKEN`; token needs `write:statuses`. | [Statuses API](https://docs.joinmastodon.org/methods/statuses/) |
+| Bluesky | `createSession`, then `repo.createRecord`; link facets use UTF-8 byte offsets. | `BLUESKY_HANDLE`, `BLUESKY_APP_PASSWORD` (use an app password), optional `BLUESKY_SERVICE_URL`. | [AT Protocol getting started](https://docs.bsky.app/docs/get-started) |
+| Telegram | `POST https://api.telegram.org/bot{TOKEN}/sendMessage`; API-level `ok` is checked even on HTTP 200. | `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`; the bot needs permission to post in the target chat/channel. | [Bot API: sendMessage](https://core.telegram.org/bots/api#sendmessage) |
+| LinkedIn | `POST https://api.linkedin.com/rest/posts`; requires version and Rest.li headers. | `LINKEDIN_ACCESS_TOKEN`, `LINKEDIN_AUTHOR_URN`, `LINKEDIN_API_VERSION`; member authors need `w_member_social`; organization authors need `w_organization_social` and an eligible role. | [Posts API](https://learn.microsoft.com/en-us/linkedin/marketing/community-management/shares/posts-api) |
+
+`LINKEDIN_API_VERSION` defaults to `202611`, the latest release listed in
+LinkedIn's versioning documentation on 2026-11-30. LinkedIn versions are released
+monthly and have sunset dates; check the [versioning](https://learn.microsoft.com/en-us/linkedin/marketing/versioning)
+and [migration status](https://learn.microsoft.com/en-us/linkedin/marketing/integrations/migrations)
+pages before changing or pinning this value. The application rejects malformed
+values and versions outside the active `202601`–`202611` range verified on
+2026-11-30. Refresh that validation range and default when adopting a later
+monthly release; LinkedIn remains the authority on whether a version is active.
+
+### How success is confirmed
+
+The service does not retry POST operations: a network timeout can occur after
+a provider has accepted a post, and retrying could duplicate it. A provider
+failure is isolated to that platform.
+
+- **DEV Community:** requires HTTP 201, an absolute returned article URL, and
+  `published: true`. DEV is article-based; this short-message service creates
+  a short article rather than a status update.
+- **Mastodon:** requires a returned status ID, URL, and valid visibility.
+  `public_access` is true only when the returned status says `public`.
+- **Bluesky:** requires a complete session and a `createRecord` confirmation
+  containing an AT URI and CID. The public URL is derived from that returned
+  URI; session tokens are never returned or included in error details.
+- **Telegram:** requires `ok: true`, a message ID, and a valid returned chat.
+  Private chats/groups remain successful but have no public URL and report
+  `public_access: false`. Public t.me links use the returned username and ID.
+  Rate-limit errors include a validated retry delay when the API provides one.
+- **LinkedIn:** requires HTTP 201 and a valid `x-restli-id`; the URL is built
+  from that returned URN. The configured author must be a person or
+  organization URN, and LinkedIn enforces actual token permissions.
+
+API responses determine `status` and `posted_url`; a plausible-looking URL is
+never generated after a missing or malformed confirmation. `public_access`
+describes accessibility, not whether the operation itself succeeded.
 
 Important limitations:
 
@@ -227,8 +263,10 @@ Important limitations:
 - **Telegram:** the bot must be an administrator of the channel with permission
   to post. A public link is only available for public channels.
 - **LinkedIn:** requires a LinkedIn developer app with the "Share on LinkedIn"
-  product and an OAuth token from the 3-legged flow. Tokens expire. The OAuth
-  login flow is not implemented here.
+  product and an OAuth token from the 3-legged flow. Member and organization
+  author URNs require different permissions; organization publishing also
+  requires an eligible organization role. Tokens expire. The OAuth login flow
+  and permission introspection are not implemented here.
 
 ## Example Responses
 
@@ -315,6 +353,40 @@ pytest -v
 The tests never make real API calls. Platform HTTP traffic is answered by
 `httpx.MockTransport`, and API tests replace the posting service with fakes.
 No real credentials are needed.
+Root test discovery is restricted to `tests/`; the separate
+`ai-prospect-discovery` application is excluded.
+
+Integration tests use `httpx.MockTransport` with fake credentials and API
+responses. They verify request shapes, error cases, confirmation data, token
+redaction, result URLs and independent failure behavior; they do not establish
+that a live account has the required access or that a third-party service has
+not changed its behavior.
+
+Run just the mocked platform and end-to-end integration tests with:
+
+```powershell
+python -m pytest tests/test_platforms.py tests/test_integration.py -v
+```
+
+### Diagnosing common provider errors
+
+- Check `/platforms` for missing local credentials; this endpoint does not
+  validate credentials with a live API request.
+- `401` generally means an invalid/expired token or wrong API key.
+- `403` generally means missing scopes, product access, chat permissions, or
+  organization roles.
+- `422`/validation errors commonly indicate platform-specific content limits
+  or a malformed payload.
+- `429` means the provider rate-limited the request. The service reports the
+  response and does not retry automatically.
+- LinkedIn's API-version errors require checking the current migration status
+  and setting an active `LINKEDIN_API_VERSION`.
+
+For manual live verification, configure one platform at a time and send a
+message to a test account or private destination where possible. A request to
+`POST /posting` is a real publish attempt for every configured integration;
+`POST /posting/preview` only validates the message and checks local
+configuration.
 
 ## Security
 

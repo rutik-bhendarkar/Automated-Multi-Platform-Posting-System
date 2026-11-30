@@ -19,7 +19,7 @@ class DevToPlatform(BasePlatform):
     API_URL = "https://dev.to/api/articles"
 
     @property
-    def credentials(self):
+    def credentials(self) -> dict[str, str]:
         return {"DEVTO_API_KEY": self._settings.devto_api_key}
 
     async def _publish(self, message: str, client: httpx.AsyncClient) -> PostOutcome:
@@ -45,13 +45,17 @@ class DevToPlatform(BasePlatform):
         if response.status_code == 429:
             raise PlatformError("Rate limit exceeded (HTTP 429): DEV Community rate limit reached.")
 
-        self._check_response(response)
+        if response.status_code != 201:
+            self._check_response(response)
+            raise PlatformError(
+                f"Unexpected response: DEV Community returned HTTP "
+                f"{response.status_code} instead of 201."
+            )
 
         data = self._json(response)
-        url = data.get("url")
-        if not url:
-            raise PlatformError("Unexpected response: DEV did not return the article URL.")
-        return PostOutcome(
-            posted_url=url,
-            public_access=data.get("published", True) is not False,
-        )
+        if data.get("published") is not True:
+            raise PlatformError(
+                "Unexpected response: DEV Community did not confirm article publication."
+            )
+        url = self._require_http_url(data.get("url"), "DEV article")
+        return PostOutcome(posted_url=url, public_access=True)

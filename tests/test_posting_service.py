@@ -5,7 +5,9 @@ import asyncio
 import httpx
 import pytest
 
+import app.services.posting_service as posting_service_module
 from app.config import Settings
+from app.platforms import PLATFORM_CLASSES
 from app.platforms.base import PlatformAuthError, PlatformError
 from app.services.posting_service import (
     MESSAGE_ALL_FAILED,
@@ -13,11 +15,12 @@ from app.services.posting_service import (
     MESSAGE_NO_PLATFORMS,
     MESSAGE_PARTIAL,
     PostingService,
+    get_posting_service,
 )
 from tests.fakes import ExplodingPlatform, FakePlatform
 
 MESSAGE = "Check out our platform https://example.com"
-RESULT_FIELDS = {"platform", "status", "posted_url", "public_access", "date", "time", "error"}
+RESULT_FIELDS = {"platform", "status", "posted_url", "public_access", "date", "time", "error", "uncertain"}
 
 
 def publish(platforms):
@@ -162,6 +165,24 @@ def test_no_platforms_is_not_a_success():
     assert response.success is False
     assert response.message == MESSAGE_NO_PLATFORMS
     assert response.results == []
+
+
+def test_service_initializes_with_platforms_and_dependency_uses_registry(monkeypatch):
+    configured_settings = Settings(devto_api_key="test-key")
+    monkeypatch.setattr(posting_service_module, "settings", configured_settings)
+
+    service = get_posting_service()
+
+    assert isinstance(service, PostingService)
+    assert len(service._platforms) == len(PLATFORM_CLASSES)
+    assert service._platforms[0].credentials["DEVTO_API_KEY"] == "test-key"
+
+
+def test_application_and_dependency_imports():
+    from app.main import app
+
+    assert app is not None
+    assert callable(get_posting_service)
 
 
 @pytest.mark.parametrize("succeeded, total, expected", [

@@ -31,6 +31,14 @@ class PlatformResult(BaseModel):
     error: Optional[str] = Field(
         default=None, description="Error description on failure, or null on success. Credentials are always redacted."
     )
+    uncertain: bool = Field(
+        default=False,
+        description=(
+            "True when the platform might have accepted the post but confirmation "
+            "was not received (for example a network timeout after transmission). "
+            "Such outcomes are not retried automatically."
+        ),
+    )
 
 
 class PostingResponse(BaseModel):
@@ -50,6 +58,14 @@ class PostingResponse(BaseModel):
         "'All platform posting attempts failed.'"
     )
     results: List[PlatformResult] = Field(default_factory=list)
+    idempotency_key: Optional[str] = Field(
+        default=None,
+        description="Echo of the Idempotency-Key request header, when one was provided.",
+    )
+    replayed: bool = Field(
+        default=False,
+        description="True when this response was replayed from a previous idempotent request.",
+    )
 
 
 class ErrorDetail(BaseModel):

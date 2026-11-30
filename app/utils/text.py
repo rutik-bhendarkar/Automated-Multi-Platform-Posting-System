@@ -2,6 +2,7 @@
 
 import re
 from typing import Optional, Tuple
+from urllib.parse import urlsplit
 
 from app.validators.message_validator import extract_url_candidates
 
@@ -28,12 +29,14 @@ def utf8_byte_range(text: str, start: int, end: int) -> Tuple[int, int]:
 
 def build_title(message: str, max_length: int = 80) -> str:
     """Create a short title from a message (used by article-style platforms)."""
+    urls = extract_url_candidates(message)
     text = message
-    for url in extract_url_candidates(message):
+    for url in urls:
         text = text.replace(url, "")
     text = " ".join(text.split())
     if not text:
-        return "New post"
+        host = urlsplit(urls[0]).hostname if urls else None
+        text = f"Explore {host}" if host else "A new article"
     if len(text) <= max_length:
         return text
     cut = text[: max_length - 3].rsplit(" ", 1)[0] or text[: max_length - 3]

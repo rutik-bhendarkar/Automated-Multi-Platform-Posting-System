@@ -1,0 +1,6 @@
+"""Requirements for the AI-Powered Multi-Platform Prospect Discovery API."""
+
+fastapi==0.104.1
+uvicorn[standard]==0.27.0
+pydantic==2.7.4
+python-dotenv==1.0.1
