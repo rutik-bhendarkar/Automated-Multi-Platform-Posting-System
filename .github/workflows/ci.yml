@@ -16,7 +16,7 @@ jobs:
     runs-on: ubuntu-latest
     defaults:
       run:
-        working-dir: .
+        working-directory: .
 
     steps:
       - name: Checkout repository
