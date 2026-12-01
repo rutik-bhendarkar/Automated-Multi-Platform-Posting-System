@@ -2,9 +2,10 @@
 
 import logging
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
 logger = logging.getLogger(__name__)
 
@@ -34,6 +35,22 @@ def _format_error(error: dict) -> dict:
         message = f"Field '{field}' is required."
 
     return {"field": field, "message": message}
+
+
+async def http_exception_handler(request: Request, exc: HTTPException) -> JSONResponse:
+    """Standardize HTTP exception responses.
+
+    Returns ``{success, error, details}`` so all endpoints (including 401/403)
+    conform to the same schema as validation errors.
+    """
+    detail = exc.detail if hasattr(exc, "detail") else str(exc)
+    # Some handlers (for example ``require_api_key``) set headers too.
+    headers = getattr(exc, "headers", None)
+    return JSONResponse(
+        status_code=exc.status_code,
+        content={"success": False, "error": detail, "details": []},
+        headers=headers,
+    )
 
 
 async def validation_exception_handler(

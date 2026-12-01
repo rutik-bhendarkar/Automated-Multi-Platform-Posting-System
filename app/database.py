@@ -10,11 +10,13 @@ from __future__ import annotations
 import asyncio
 import os
 import sqlite3
+import threading
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Iterator, List
 
 _MIGRATIONS_DIR = Path(__file__).resolve().parent / "migrations"
+_thread_local = threading.local()
 
 
 def _connect(database_url: str) -> sqlite3.Connection:
@@ -32,6 +34,17 @@ def _connect(database_url: str) -> sqlite3.Connection:
     conn.execute("PRAGMA synchronous=NORMAL")
     conn.execute("PRAGMA foreign_keys=ON")
     return conn
+
+
+@contextmanager
+def _thread_conn(database_url: str) -> Iterator[sqlite3.Connection]:
+    """Return a thread-local connection, creating it once per thread."""
+    key = threading.get_ident()
+    if not hasattr(_thread_local, "connections"):
+        _thread_local.connections = {}
+    if key not in _thread_local.connections:
+        _thread_local.connections[key] = _connect(database_url)
+    yield _thread_local.connections[key]
 
 
 @contextmanager
@@ -69,10 +82,12 @@ class Database:
     @staticmethod
     def _apply_migrations(conn: sqlite3.Connection) -> None:
         migration_files: List[Path] = sorted(_MIGRATIONS_DIR.glob("*.sql"))
-        with _transaction(conn) as c:
-            for migration_file in migration_files:
-                sql = migration_file.read_text(encoding="utf-8")
-                c.executescript(sql)
+        # ``executescript`` implicitly commits any pending transaction and does
+        # not leave one open, so migrations must run outside of an explicit
+        # BEGIN/COMMIT block.
+        for migration_file in migration_files:
+            sql = migration_file.read_text(encoding="utf-8")
+            conn.executescript(sql)
 
     async def execute(self, *args, **kwargs):
         await self._ensure_connected()
@@ -80,19 +95,30 @@ class Database:
         return await asyncio.to_thread(self._conn.execute, *args, **kwargs)
 
     async def execute_in_transaction(self, func):
-        """Run ``func(conn)`` inside a serialized immediate transaction.
+        """Run ``func(conn)`` inside an immediate transaction on the calling thread.
 
-        Only one transaction runs at a time, which is sufficient for the
-        idempotency claim/finalize flow on a single instance.
+        A new thread-local connection is used so SQLite cross-thread sharing
+        restrictions are never violated. ``func`` receives a connection that
+        already has ``BEGIN IMMEDIATE`` started.
         """
-        await self._ensure_connected()
-        assert self._conn is not None
         async with self._lock:
-            return await asyncio.to_thread(self._run_transaction, func)
+            with _thread_conn(self._database_url) as conn:
+                return await asyncio.to_thread(self._run_transaction, conn, func)
 
-    def _run_transaction(self, func):
-        with _transaction(self._conn) as conn:
-            return func(conn)
+    def _run_transaction(self, conn: sqlite3.Connection, func) -> Any:
+        """Run ``func(conn)`` inside an immediate transaction on the given connection.
+
+        The caller (``execute_in_transaction``) provides a thread-local connection.
+        This simply wraps the call in BEGIN/COMMIT/ROLLBACK using the provided conn.
+        """
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            result = func(conn)
+            conn.execute("COMMIT")
+            return result
+        except Exception:
+            conn.execute("ROLLBACK")
+            raise
 
     async def close(self) -> None:
         if self._conn is not None:

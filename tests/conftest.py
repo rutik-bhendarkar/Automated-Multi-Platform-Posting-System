@@ -12,6 +12,7 @@ import tempfile
 import pytest
 
 from app import main as main_module
+import app.config as config_module
 from app.auth import require_api_key
 from app.config import Settings
 from app.database import Database
@@ -37,6 +38,7 @@ def fake_posting_service(monkeypatch):
     """
     test_settings = Settings(posting_api_key=TEST_API_KEY)
     monkeypatch.setattr(main_module, "settings", test_settings)
+    monkeypatch.setattr(config_module, "settings", test_settings)
 
     # Permissive rate limiter so the test suite is not throttled.
     main_module.app.state.rate_limiter = RateLimiter(limit=10 ** 9, window_seconds=1)

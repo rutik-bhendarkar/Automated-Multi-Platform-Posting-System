@@ -12,9 +12,8 @@ from __future__ import annotations
 import secrets
 from typing import Optional
 
+import app.config as _config_module
 from fastapi import HTTPException, Request, status
-
-from app.config import settings
 from app.middleware.request_id import set_caller_id
 
 # Header used to transport the API key. ``Authorization: Bearer <key>`` is also
@@ -40,7 +39,7 @@ def _is_valid_api_key(provided: Optional[str]) -> bool:
     """Constant-time comparison of the caller key against the configured key."""
     if not provided:
         return False
-    expected = settings.posting_api_key
+    expected = _config_module.settings.posting_api_key
     if not expected:
         # Authentication is not configured: fail closed.
         return False
@@ -57,7 +56,7 @@ async def require_api_key(request: Request) -> str:
         HTTPException(401): when the credential is missing or invalid.
         HTTPException(503): when authentication is not configured on the server.
     """
-    if not settings.posting_api_key:
+    if not _config_module.settings.posting_api_key:
         # Fail closed: the operator must set POSTING_API_KEY before any protected
         # endpoint can be used.
         raise HTTPException(

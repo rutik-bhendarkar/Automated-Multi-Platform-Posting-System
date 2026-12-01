@@ -42,7 +42,10 @@ from app.services.posting_service import (
     get_posting_service,
     payload_hash,
 )
-from app.utils.exception_handlers import register_exception_handlers
+from app.utils.exception_handlers import (
+    http_exception_handler,
+    register_exception_handlers,
+)
 from app.utils.logging_config import configure_logging
 
 configure_logging(debug=settings.debug)
@@ -97,6 +100,7 @@ app.add_middleware(RateLimitMiddleware, limiter=rate_limiter)
 app.add_middleware(BodySizeMiddleware)
 
 register_exception_handlers(app)
+app.add_exception_handler(HTTPException, http_exception_handler)
 
 
 @app.get("/health", tags=["Health"])
